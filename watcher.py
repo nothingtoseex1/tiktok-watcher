@@ -35,18 +35,34 @@ UA = (
 )
 
 
+class RateLimited(Exception):
+    """TikTok returned 429. The caller should stop the run early — the
+    next cron tick (≤5 min away) will get a fresh GitHub Actions runner
+    IP, which is usually enough for TikTok to relax."""
+
+
 async def fetch_display_name(handle: str, http: httpx.AsyncClient) -> str | None:
     """Best-effort scrape of the TikTok profile page's og:title meta tag.
     The tag looks like: '<DisplayName> (@<handle>) | TikTok'. Returns None
-    on any failure — a missing display name should never break the run."""
+    on most failures — a missing display name should never break the run.
+    A 429 is the exception: it propagates as RateLimited so the caller can
+    abort the rest of the loop instead of compounding the problem."""
     try:
         r = await http.get(f"https://www.tiktok.com/@{handle.lstrip('@')}")
+        if r.status_code == 429:
+            raise RateLimited(f"429 from tiktok.com/@{handle}")
         if r.status_code != 200:
+            log.warning(
+                "display_name fetch %s: non-200 status=%s",
+                handle, r.status_code,
+            )
             return None
         m = re.search(
             r'<meta property="og:title" content="([^|"]+?)\s*\(@', r.text
         )
         return m.group(1).strip() if m else None
+    except RateLimited:
+        raise
     except Exception as e:  # noqa: BLE001 — defensive: never abort the run
         log.debug("display_name fetch failed for %s: %s", handle, e)
         return None
@@ -110,10 +126,13 @@ async def main() -> None:
                 log.warning("handle=%s is_live check failed: %s", handle, e)
                 continue
 
-            display_name = (
-                await fetch_display_name(handle, http)
-                if needs_display_name else None
-            )
+            display_name: str | None = None
+            if needs_display_name:
+                try:
+                    display_name = await fetch_display_name(handle, http)
+                except RateLimited as e:
+                    log.warning("rate limited; stopping run early: %s", e)
+                    break
 
             update: dict = {"is_live": is_live, "last_checked_at": now}
             # went_live_at marks the transition, not every poll while live.
