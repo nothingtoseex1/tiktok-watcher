@@ -10,6 +10,7 @@ The database is the only state: nothing persists between runs.
 import asyncio
 import logging
 import os
+import random
 import re
 from datetime import datetime, timezone
 
@@ -81,10 +82,22 @@ async def main() -> None:
     )
     now = datetime.now(timezone.utc).isoformat()
 
+    # Randomize order each run so TikTok can't pattern-match a fixed
+    # sequence as "the watcher". Insertion order is otherwise predictable
+    # because dicts preserve it.
+    handles = list(by_handle.items())
+    random.shuffle(handles)
+
     async with httpx.AsyncClient(
         headers={"User-Agent": UA}, timeout=15, follow_redirects=True
     ) as http:
-        for handle, group in by_handle.items():
+        for i, (handle, group) in enumerate(handles):
+            if i > 0:
+                # Small jitter between handles makes the timing look less
+                # mechanical and gives the prior handle's request a moment
+                # to settle (helpful if it tripped a throttle).
+                await asyncio.sleep(random.uniform(0.5, 2.0))
+
             # Skip the og:title scrape if any row in the dedup group already
             # has a display_name. Halves TikTok request volume once the
             # roster has names, and avoids clobbering names the user edited
