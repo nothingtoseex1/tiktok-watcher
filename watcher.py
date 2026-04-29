@@ -51,14 +51,10 @@ async def fetch_display_name(handle: str, http: httpx.AsyncClient) -> str | None
         return None
 
 
-async def check_handle(
-    handle: str, http: httpx.AsyncClient
-) -> tuple[bool, str | None]:
+async def fetch_is_live(handle: str) -> bool:
     unique_id = handle if handle.startswith("@") else f"@{handle}"
     client = TikTokLiveClient(unique_id=unique_id)
-    is_live = await client.is_live()
-    display_name = await fetch_display_name(handle, http)
-    return is_live, display_name
+    return await client.is_live()
 
 
 async def main() -> None:
@@ -89,11 +85,22 @@ async def main() -> None:
         headers={"User-Agent": UA}, timeout=15, follow_redirects=True
     ) as http:
         for handle, group in by_handle.items():
+            # Skip the og:title scrape if any row in the dedup group already
+            # has a display_name. Halves TikTok request volume once the
+            # roster has names, and avoids clobbering names the user edited
+            # via the iOS Edit Name sheet.
+            needs_display_name = not any(r.get("display_name") for r in group)
+
             try:
-                is_live, display_name = await check_handle(handle, http)
+                is_live = await fetch_is_live(handle)
             except Exception as e:  # noqa: BLE001 — one bad handle != fail run
-                log.warning("handle=%s check failed: %s", handle, e)
+                log.warning("handle=%s is_live check failed: %s", handle, e)
                 continue
+
+            display_name = (
+                await fetch_display_name(handle, http)
+                if needs_display_name else None
+            )
 
             update: dict = {"is_live": is_live, "last_checked_at": now}
             # went_live_at marks the transition, not every poll while live.
@@ -108,7 +115,8 @@ async def main() -> None:
             ).execute()
             log.info(
                 "handle=%s is_live=%s display_name=%s",
-                handle, is_live, display_name or "?",
+                handle, is_live,
+                display_name or ("skipped" if not needs_display_name else "?"),
             )
 
 
