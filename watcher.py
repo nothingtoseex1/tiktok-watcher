@@ -76,9 +76,13 @@ async def fetch_is_live(handle: str) -> bool:
 
 async def main() -> None:
     sb: Client = create_client(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY)
+    # Per-idol watcher kill-switch — disabled rows are excluded entirely
+    # so we don't update their is_live / last_checked_at. Mirrors the gate
+    # in hobbydb's tiktok-watch edge function.
     rows = (
         sb.table("tiktok_idols")
         .select("handle, is_live, display_name")
+        .eq("watcher_enabled", True)
         .execute()
         .data
     )
